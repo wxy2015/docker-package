@@ -39,16 +39,12 @@ $Script:ServerPassword = "your-password"
 $Script:DefaultRemoteDir = "/opt/deploy/jars"
 $Script:DefaultDockerScript = "/opt/scripts/build-docker.sh"
 
-# ============ 工具路径配置 ============
-# WinSCP pscp 路径（用于密码认证的 SCP 传输）
-$Script:PscpPath = "pscp"
-# PuTTY plink 路径（用于 SSH 远程执行）
-$Script:PlinkPath = "plink"
-
 # ============ 运行时变量 ============
 $Script:ProjectType = $null
 $Script:RemoteDir = $null
 $Script:DockerScript = $null
+$Script:SSHCredential = $null
+$Script:SSHSession = $null
 
 # ============ 日志函数 ============
 function Write-Log {
@@ -69,6 +65,91 @@ function Write-ErrorLog {
 function Write-WarningLog {
     param([string]$Message)
     Write-Host "[部署工具] 警告: $Message" -ForegroundColor Yellow
+}
+
+# ============ 依赖检查 ============
+function Test-Dependencies {
+    Write-Log "检查依赖..."
+
+    # 检查 Posh-SSH 模块
+    $PoshSSH = Get-Module -ListAvailable -Name Posh-SSH | Select-Object -First 1
+
+    if (-not $PoshSSH) {
+        Write-WarningLog "未安装 Posh-SSH 模块"
+        Write-Log "正在自动安装 Posh-SSH..."
+
+        try {
+            # 检查是否有 NuGet 提供程序
+            $NuGet = Get-PackageProvider -Name NuGet -ErrorAction SilentlyContinue
+            if (-not $NuGet) {
+                Write-Log "安装 NuGet 提供程序..."
+                Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser
+            }
+
+            # 设置 PSGallery 为受信任（可选，避免提示）
+            Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+
+            # 安装 Posh-SSH
+            Install-Module -Name Posh-SSH -Repository PSGallery -Force -Scope CurrentUser
+
+            Write-Success "Posh-SSH 安装完成"
+        }
+        catch {
+            Write-ErrorLog "自动安装 Posh-SSH 失败: $_"
+            Write-Log "请手动执行: Install-Module -Name Posh-SSH -Repository PSGallery -Force"
+            exit 1
+        }
+    }
+    else {
+        Write-Log "Posh-SSH 已安装 (版本: $($PoshSSH.Version))"
+    }
+
+    # 导入模块
+    try {
+        Import-Module Posh-SSH -ErrorAction Stop
+        Write-Success "依赖检查通过"
+    }
+    catch {
+        Write-ErrorLog "加载 Posh-SSH 模块失败: $_"
+        exit 1
+    }
+}
+
+# ============ SSH 连接管理 ============
+function New-SSHCredential {
+    $SecurePassword = ConvertTo-SecureString $Script:ServerPassword -AsPlainText -Force
+    $Script:SSHCredential = New-Object System.Management.Automation.PSCredential($Script:ServerUser, $SecurePassword)
+}
+
+function New-SSHConnection {
+    param(
+        [string]$ComputerName,
+        [System.Management.Automation.PSCredential]$Credential
+    )
+
+    Write-Log "建立 SSH 连接: $ComputerName"
+
+    # 移除现有会话（如果有）
+    Get-SSHSession | Where-Object { $_.Host -eq $ComputerName } | Remove-SSHSession | Out-Null
+
+    try {
+        $Session = New-SSHSession -ComputerName $ComputerName -Credential $Credential -AcceptKey -ErrorAction Stop
+        $Script:SSHSession = $Session
+        Write-Success "SSH 连接成功"
+        return $Session
+    }
+    catch {
+        Write-ErrorLog "SSH 连接失败: $_"
+        Write-Log "请检查服务器地址、用户名、密码是否正确"
+        exit 1
+    }
+}
+
+function Remove-SSHConnection {
+    if ($Script:SSHSession) {
+        Remove-SSHSession -SessionId $Script:SSHSession.SessionId | Out-Null
+        $Script:SSHSession = $null
+    }
 }
 
 # ============ 项目类型检测 ============
@@ -287,7 +368,7 @@ function Invoke-VueBuild {
     }
 }
 
-# ============ SCP 传输 ============
+# ============ SCP 传输 (Posh-SSH) ============
 function Invoke-ScpTransfer {
     param(
         [string]$LocalPath,
@@ -297,74 +378,42 @@ function Invoke-ScpTransfer {
 
     Write-Log "开始传输..."
 
-    # 检查 pscp 是否可用
-    $PscpCommand = Get-Command $Script:PscpPath -ErrorAction SilentlyContinue
-    if (-not $PscpCommand) {
-        Write-ErrorLog "未找到 pscp 命令，请安装 WinSCP 或将 pscp 添加到 PATH"
-        Write-Log "下载地址: https://winscp.net/eng/docs/command_line"
-        exit 1
-    }
-
-    # 检查 plink 是否可用（用于创建远程目录）
-    $PlinkCommand = Get-Command $Script:PlinkPath -ErrorAction SilentlyContinue
-    if (-not $PlinkCommand) {
-        Write-ErrorLog "未找到 plink 命令，请安装 PuTTY 或将 plink 添加到 PATH"
-        Write-Log "下载地址: https://www.putty.org/"
-        exit 1
-    }
-
-    # 先通过 SSH 创建远程目录
+    # 确保远程目录存在
     Write-Log "创建远程目录: $RemoteDir"
-    $MkdirResult = & $Script:PlinkPath -ssh -batch -pw $Script:ServerPassword "$Script:ServerUser@$Script:ServerHost" "mkdir -p $RemoteDir" 2>&1
-    if ($LASTEXITCODE -ne 0) {
+    $MkdirResult = Invoke-SSHCommand -SessionId $Script:SSHSession.SessionId -Command "mkdir -p $RemoteDir"
+    if ($MkdirResult.ExitStatus -ne 0) {
         Write-WarningLog "创建远程目录可能失败，继续尝试传输..."
     }
 
-    # 构建远程路径
-    $RemotePath = "$Script:ServerUser@$Script:ServerHost`:$RemoteDir"
-
-    # pscp 参数：-pw 密码认证，-r 递归传输目录
     if ($ProjectType -eq "vue") {
         # Vue 项目传输整个 dist 目录
-        $ScpArgs = @(
-            "-pw", $Script:ServerPassword,
-            "-r",
-            "-batch",
-            $LocalPath,
-            $RemotePath
-        )
+        Write-Log "传输目录: $LocalPath -> $RemoteDir"
+
+        try {
+            Set-SCPFolder -ComputerName $Script:ServerHost -Credential $Script:SSHCredential -LocalFolder $LocalPath -RemoteFolder $RemoteDir -AcceptKey
+            Write-Success "传输完成"
+        }
+        catch {
+            Write-ErrorLog "SCP 传输失败: $_"
+            exit 1
+        }
     }
     else {
         # Spring Boot 传输 jar 文件
-        $ScpArgs = @(
-            "-pw", $Script:ServerPassword,
-            "-batch",
-            $LocalPath,
-            $RemotePath
-        )
-    }
+        Write-Log "传输文件: $LocalPath -> $RemoteDir"
 
-    try {
-        # 重置 LASTEXITCODE
-        $global:LASTEXITCODE = 0
-
-        $TransferResult = & $Script:PscpPath @ScpArgs 2>&1
-        Write-Host $TransferResult
-
-        if ($LASTEXITCODE -ne 0) {
-            Write-ErrorLog "SCP 传输失败 (退出码: $LASTEXITCODE)"
+        try {
+            Set-SCPFile -ComputerName $Script:ServerHost -Credential $Script:SSHCredential -LocalFile $LocalPath -RemotePath $RemoteDir -AcceptKey
+            Write-Success "传输完成"
+        }
+        catch {
+            Write-ErrorLog "SCP 传输失败: $_"
             exit 1
         }
-
-        Write-Success "传输完成"
-    }
-    catch {
-        Write-ErrorLog "SCP 传输异常: $_"
-        exit 1
     }
 }
 
-# ============ SSH 远程执行 ============
+# ============ SSH 远程执行 (Posh-SSH) ============
 function Invoke-RemoteScript {
     param(
         [string]$DockerScript,
@@ -375,44 +424,30 @@ function Invoke-RemoteScript {
 
     Write-Log "执行远程脚本..."
 
-    # 检查 plink 是否可用
-    $PlinkCommand = Get-Command $Script:PlinkPath -ErrorAction SilentlyContinue
-    if (-not $PlinkCommand) {
-        Write-ErrorLog "未找到 plink 命令，请安装 PuTTY 或将 plink 添加到 PATH"
-        Write-Log "下载地址: https://www.putty.org/"
-        exit 1
-    }
-
     # 构建远程命令
     if ($ProjectType -eq "vue") {
-        # Vue 项目：RemoteDir 已经是 dist 目录的父目录，传输后目录名为 dist
         $RemoteCommand = "$DockerScript $RemoteDir/dist $ProjectType"
     }
     else {
-        # Spring Boot：传递 jar 文件路径
         $RemoteCommand = "$DockerScript $RemoteDir/$ArtifactName $ProjectType"
     }
 
     Write-Log "远程命令: $RemoteCommand"
 
-    # plink 参数
-    $PlinkArgs = @(
-        "-ssh",
-        "-batch",
-        "-pw", $Script:ServerPassword,
-        "$Script:ServerUser@$Script:ServerHost",
-        $RemoteCommand
-    )
-
     try {
-        # 重置 LASTEXITCODE
-        $global:LASTEXITCODE = 0
+        $Result = Invoke-SSHCommand -SessionId $Script:SSHSession.SessionId -Command $RemoteCommand
 
-        $Result = & $Script:PlinkPath @PlinkArgs 2>&1
-        Write-Host $Result
+        # 输出远程命令结果
+        if ($Result.Output) {
+            Write-Host $Result.Output
+        }
 
-        if ($LASTEXITCODE -ne 0) {
-            Write-ErrorLog "远程脚本执行失败 (退出码: $LASTEXITCODE)"
+        if ($Result.Error) {
+            Write-Host $Result.Error -ForegroundColor Red
+        }
+
+        if ($Result.ExitStatus -ne 0) {
+            Write-ErrorLog "远程脚本执行失败 (退出码: $($Result.ExitStatus))"
             exit 1
         }
 
@@ -430,34 +465,49 @@ function Invoke-Deploy {
 
     Write-Log "项目目录: $ProjectPath"
 
-    # 1. 检测项目类型
-    $Script:ProjectType = Get-ProjectType -ProjectPath $ProjectPath
+    # 1. 检查依赖
+    Test-Dependencies
 
-    # 2. 加载配置
-    $Config = Get-DeployConfig -ProjectPath $ProjectPath
-    Set-DeployConfig -Config $Config -ProjectType $Script:ProjectType
+    # 2. 创建 SSH 凭据
+    New-SSHCredential
 
-    # 3. 本地打包
-    $ArtifactPath = $null
-    $ArtifactName = $null
+    # 3. 建立 SSH 连接
+    New-SSHConnection -ComputerName $Script:ServerHost -Credential $Script:SSHCredential
 
-    if ($Script:ProjectType -eq "springboot") {
-        $ArtifactPath = Invoke-SpringBootBuild -ProjectPath $ProjectPath
-        $ArtifactName = Split-Path $ArtifactPath -Leaf
+    try {
+        # 4. 检测项目类型
+        $Script:ProjectType = Get-ProjectType -ProjectPath $ProjectPath
+
+        # 5. 加载配置
+        $Config = Get-DeployConfig -ProjectPath $ProjectPath
+        Set-DeployConfig -Config $Config -ProjectType $Script:ProjectType
+
+        # 6. 本地打包
+        $ArtifactPath = $null
+        $ArtifactName = $null
+
+        if ($Script:ProjectType -eq "springboot") {
+            $ArtifactPath = Invoke-SpringBootBuild -ProjectPath $ProjectPath
+            $ArtifactName = Split-Path $ArtifactPath -Leaf
+        }
+        elseif ($Script:ProjectType -eq "vue") {
+            $ArtifactPath = Invoke-VueBuild -ProjectPath $ProjectPath
+            $ArtifactName = "dist"
+        }
+
+        # 7. SCP 传输
+        Invoke-ScpTransfer -LocalPath $ArtifactPath -RemoteDir $Script:RemoteDir -ProjectType $Script:ProjectType
+
+        # 8. SSH 远程执行
+        Invoke-RemoteScript -DockerScript $Script:DockerScript -RemoteDir $Script:RemoteDir -ArtifactName $ArtifactName -ProjectType $Script:ProjectType
+
+        # 9. 完成
+        Write-Success "部署成功!"
     }
-    elseif ($Script:ProjectType -eq "vue") {
-        $ArtifactPath = Invoke-VueBuild -ProjectPath $ProjectPath
-        $ArtifactName = "dist"
+    finally {
+        # 清理 SSH 连接
+        Remove-SSHConnection
     }
-
-    # 4. SCP 传输
-    Invoke-ScpTransfer -LocalPath $ArtifactPath -RemoteDir $Script:RemoteDir -ProjectType $Script:ProjectType
-
-    # 5. SSH 远程执行
-    Invoke-RemoteScript -DockerScript $Script:DockerScript -RemoteDir $Script:RemoteDir -ArtifactName $ArtifactName -ProjectType $Script:ProjectType
-
-    # 6. 完成
-    Write-Success "部署成功!"
 }
 
 # 执行部署

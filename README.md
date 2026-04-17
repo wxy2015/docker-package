@@ -21,6 +21,7 @@ Windows 开发环境下的一键部署工具，支持 Spring Boot 和 Vue 项目
 - ✅ SCP 传输到远程服务器
 - ✅ SSH 远程执行 Docker 打包脚本
 - ✅ 自动创建远程目录
+- ✅ **自动检测并安装依赖模块**
 - ✅ 完善的错误处理和日志输出
 
 ## 环境要求
@@ -30,8 +31,7 @@ Windows 开发环境下的一键部署工具，支持 Spring Boot 和 Vue 项目
 | 软件 | 用途 | 必需 | 下载地址 |
 |------|------|------|----------|
 | PowerShell 5.1+ | 运行脚本 | ✅ | Windows 自带 |
-| pscp (WinSCP) | SCP 文件传输 | ✅ | https://winscp.net/eng/download.php |
-| plink (PuTTY) | SSH 远程执行 | ✅ | https://www.putty.org/ |
+| Posh-SSH | SSH/SCP 传输 | ✅ | 自动安装（见下方说明） |
 | Maven | Spring Boot 打包 | 按需 | https://maven.apache.org/download.cgi |
 | Node.js / npm | Vue 打包 | 按需 | https://nodejs.org/ |
 
@@ -45,65 +45,33 @@ Windows 开发环境下的一键部署工具，支持 Spring Boot 和 Vue 项目
 
 ## 安装配置
 
-### 第一步：下载工具
+### 第一步：安装 Posh-SSH（可选）
 
-下载 `pscp.exe` 和 `plink.exe`：
-
-```
-pscp 下载: https://winscp.net/eng/download.php
-plink 下载: https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html
-```
-
-### 第二步：配置 PATH 环境变量
-
-**方法一：通过 GUI 配置**
-
-1. 右键「此电脑」→「属性」
-2. 点击「高级系统设置」
-3. 点击「环境变量」
-4. 在「系统变量」中找到 `Path`，点击「编辑」
-5. 点击「新建」，添加以下路径：
-   - `C:\Program Files\PuTTY`
-   - `C:\Program Files (x86)\WinSCP`
-6. 点击「确定」保存
-
-**方法二：通过 PowerShell 配置（需管理员权限）**
+脚本会在首次运行时自动检测并安装 Posh-SSH。如需手动安装：
 
 ```powershell
-# 查看当前 PATH
-$env:Path
-
-# 添加新路径（永久生效）
-[Environment]::SetEnvironmentVariable(
-    "Path",
-    [Environment]::GetEnvironmentVariable("Path", "User") + ";C:\Program Files\PuTTY;C:\Program Files (x86)\WinSCP",
-    "User"
-)
+# 安装 Posh-SSH 模块
+Install-Module -Name Posh-SSH -Repository PSGallery -Force -Scope CurrentUser
 ```
 
-### 第三步：验证安装
+**如果遇到 NuGet 提示，输入 Y 确认即可。**
 
-打开新的 PowerShell 窗口，执行以下命令验证：
+### 第二步：验证安装
 
 ```powershell
-# 验证 pscp
-pscp -V
-# 预期输出: pscp: Release 0.xx
-
-# 验证 plink
-plink -V
-# 预期输出: plink: Release 0.xx
+# 验证 Posh-SSH
+Get-Module -ListAvailable -Name Posh-SSH
+# 预期输出: ModuleType Version    Name
+#          Manifest  3.x.x      Posh-SSH
 
 # 验证 Maven（Spring Boot 项目需要）
 mvn -version
-# 预期输出: Apache Maven 3.x.x
 
 # 验证 Node.js（Vue 项目需要）
 npm -v
-# 预期输出: x.x.x
 ```
 
-### 第四步：配置脚本
+### 第三步：配置脚本
 
 编辑 `deploy.ps1` 文件，修改服务器配置：
 
@@ -118,16 +86,13 @@ $Script:DefaultRemoteDir = "/opt/deploy/jars"           # 默认远程目录
 $Script:DefaultDockerScript = "/opt/scripts/build-docker.sh"  # Docker 脚本路径
 ```
 
-### 第五步：首次 SSH 连接
-
-首次连接服务器时需要确认主机密钥：
+### 第四步：测试 SSH 连接
 
 ```powershell
-# 手动连接一次，输入 y 确认
-plink -ssh root@192.168.1.100
-
-# 或者使用以下命令自动接受
-echo y | plink -ssh root@192.168.1.100 -pw your-password "exit"
+# 测试 SSH 连接（使用 Posh-SSH）
+$Password = ConvertTo-SecureString "your-password" -AsPlainText -Force
+$Credential = New-Object System.Management.Automation.PSCredential("root", $Password)
+New-SSHSession -ComputerName "192.168.1.100" -Credential $Credential -AcceptKey
 ```
 
 ## 使用方法
@@ -142,22 +107,42 @@ echo y | plink -ssh root@192.168.1.100 -pw your-password "exit"
 .\deploy.ps1 D:\workspace\my-frontend
 ```
 
+### 首次运行
+
+首次运行时，脚本会自动检测依赖：
+
+```
+[部署工具] 检查依赖...
+[部署工具] 警告: 未安装 Posh-SSH 模块
+[部署工具] 正在自动安装 Posh-SSH...
+[部署工具] 安装 NuGet 提供程序...
+[部署工具] Posh-SSH 安装完成
+[部署工具] 依赖检查通过
+```
+
 ### 执行流程
 
 ```
-1. 检测项目类型（pom.xml 或 package.json）
-2. 加载配置（配置文件或交互式输入）
-3. 执行本地打包
-4. 创建远程目录
-5. SCP 传输文件
-6. SSH 执行 Docker 打包脚本
-7. 输出结果
+1. 检查并安装依赖（Posh-SSH）
+2. 建立 SSH 连接
+3. 检测项目类型（pom.xml 或 package.json）
+4. 加载配置（配置文件或交互式输入）
+5. 执行本地打包
+6. 创建远程目录
+7. SCP 传输文件
+8. SSH 执行 Docker 打包脚本
+9. 关闭 SSH 连接
 ```
 
 ### 示例输出
 
 ```
 [部署工具] 项目目录: D:\workspace\my-backend
+[部署工具] 检查依赖...
+[部署工具] Posh-SSH 已安装 (版本: 3.0.0)
+[部署工具] 依赖检查通过
+[部署工具] 建立 SSH 连接: 192.168.1.100
+[部署工具] SSH 连接成功
 [部署工具] 检测到 Spring Boot 项目
 [部署工具] 加载配置: deploy-remote.conf
 [部署工具] 远程目录: /opt/deploy/jars (配置文件)
@@ -166,7 +151,7 @@ echo y | plink -ssh root@192.168.1.100 -pw your-password "exit"
 [部署工具] 打包完成: D:\workspace\my-backend\target\my-backend-1.0.0.jar
 [部署工具] 开始传输...
 [部署工具] 创建远程目录: /opt/deploy/jars
-my-backend-1.0.0.jar                     100%   45MB   2.3MB/s   00:20
+[部署工具] 传输文件: D:\workspace\my-backend\target\my-backend-1.0.0.jar -> /opt/deploy/jars
 [部署工具] 传输完成
 [部署工具] 执行远程脚本...
 [部署工具] 远程命令: /opt/scripts/build-docker.sh /opt/deploy/jars/my-backend-1.0.0.jar springboot
@@ -237,13 +222,13 @@ docker_script=/opt/scripts/build-docker.sh
          │
          ▼
 ┌─────────────────┐
-│ SCP 传输 jar    │
-│ 到远程目录      │
+│ Set-SCPFile     │
+│ 传输 jar 文件   │
 └────────┬────────┘
          │
          ▼
 ┌─────────────────┐
-│ SSH 执行        │
+│ Invoke-SSHCommand    │
 │ build-docker.sh │
 │ <jar路径>       │
 │ springboot      │
@@ -270,14 +255,13 @@ docker_script=/opt/scripts/build-docker.sh
          │
          ▼
 ┌─────────────────┐
-│ SCP 传输 dist   │
-│ 目录到远程      │
-│ (递归传输)      │
+│ Set-SCPFolder   │
+│ 传输整个目录    │
 └────────┬────────┘
          │
          ▼
 ┌─────────────────┐
-│ SSH 执行        │
+│ Invoke-SSHCommand    │
 │ build-docker.sh │
 │ <dist路径> vue  │
 └─────────────────┘
@@ -287,50 +271,75 @@ docker_script=/opt/scripts/build-docker.sh
 
 ### 常见问题
 
-#### 1. pscp/plink 命令找不到
+#### 1. Posh-SSH 安装失败
 
 **错误信息：**
 ```
-[部署工具] 错误: 未找到 pscp 命令，请安装 WinSCP 或将 pscp 添加到 PATH
-```
-
-**解决方案：**
-- 确认已安装 WinSCP 和 PuTTY
-- 确认安装路径已添加到 PATH 环境变量
-- 重新打开 PowerShell 窗口使 PATH 生效
-
-#### 2. 首次 SSH 连接失败
-
-**错误信息：**
-```
-The server's host key is not cached in the registry
+Install-Module : 无法解析程序包源
 ```
 
 **解决方案：**
 ```powershell
-# 手动连接一次并确认
-plink -ssh root@192.168.1.100
-# 输入 y 接受主机密钥
+# 方法一：手动注册 PSGallery
+Register-PSRepository -Default
+
+# 方法二：设置 PSGallery 为受信任
+Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+
+# 重新安装
+Install-Module -Name Posh-SSH -Repository PSGallery -Force
 ```
 
-#### 3. SCP 传输失败
+#### 2. NuGet 提供程序缺失
 
-**可能原因：**
-- 服务器地址、用户名或密码错误
-- 远程目录权限不足
-- SSH 服务未运行
-- 防火墙阻止连接
+**错误信息：**
+```
+NuGet 提供程序不可用
+```
+
+**解决方案：**
+```powershell
+Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force
+```
+
+#### 3. SSH 连接失败
+
+**错误信息：**
+```
+[部署工具] 错误: SSH 连接失败
+```
 
 **排查步骤：**
 ```powershell
-# 测试 SSH 连接
-plink -ssh -pw your-password root@192.168.1.100 "echo connection ok"
-
-# 测试目录权限
-plink -ssh -pw your-password root@192.168.1.100 "mkdir -p /opt/deploy/jars && echo ok"
+# 手动测试连接
+$Password = ConvertTo-SecureString "your-password" -AsPlainText -Force
+$Credential = New-Object System.Management.Automation.PSCredential("root", $Password)
+New-SSHSession -ComputerName "192.168.1.100" -Credential $Credential -AcceptKey -Verbose
 ```
 
-#### 4. Maven 打包失败
+**可能原因：**
+- 服务器地址错误
+- 用户名或密码错误
+- SSH 服务未运行（检查：`systemctl status sshd`）
+- 防火墙阻止 22 端口
+
+#### 4. SCP 传输失败
+
+**错误信息：**
+```
+[部署工具] 错误: SCP 传输失败
+```
+
+**解决方案：**
+```powershell
+# 检查远程目录权限
+Invoke-SSHCommand -SessionId 0 -Command "ls -la /opt/deploy"
+
+# 手动创建目录
+Invoke-SSHCommand -SessionId 0 -Command "mkdir -p /opt/deploy/jars && chmod 755 /opt/deploy/jars"
+```
+
+#### 5. Maven 打包失败
 
 **错误信息：**
 ```
@@ -341,7 +350,7 @@ plink -ssh -pw your-password root@192.168.1.100 "mkdir -p /opt/deploy/jars && ec
 - 安装 Maven 并配置 PATH
 - 或在 IDE 中配置 Maven 路径
 
-#### 5. npm build 失败
+#### 6. npm build 失败
 
 **可能原因：**
 - 未执行 `npm install`
@@ -354,7 +363,7 @@ npm install
 npm run build  # 测试是否能正常构建
 ```
 
-#### 6. 远程脚本执行失败
+#### 7. 远程脚本执行失败
 
 **错误信息：**
 ```
@@ -372,7 +381,17 @@ npm run build  # 测试是否能正常构建
 
 ```powershell
 # 显示所有输出
-.\deploy.ps1 D:\workspace\my-project 2>&1 | Tee-Object deploy.log
+.\deploy.ps1 D:\workspace\my-project -Verbose 2>&1 | Tee-Object deploy.log
+```
+
+### 查看现有 SSH 会话
+
+```powershell
+# 列出所有会话
+Get-SSHSession
+
+# 移除所有会话
+Get-SSHSession | Remove-SSHSession
 ```
 
 ## 安全提示
@@ -394,9 +413,17 @@ npm run build  # 测试是否能正常构建
    ```
 
 3. **生产环境建议使用 SSH 密钥认证**
-   - 生成密钥对：`puttygen`
-   - 将公钥添加到服务器：`~/.ssh/authorized_keys`
-   - 使用私钥认证，避免密码明文存储
+   ```powershell
+   # 生成密钥对
+   ssh-keygen -t rsa -b 4096
+
+   # 将公钥复制到服务器
+   type $env:USERPROFILE\.ssh\id_rsa.pub | ssh root@192.168.1.100 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+
+   # 修改脚本使用密钥（替换密码部分）
+   $KeyFile = "$env:USERPROFILE\.ssh\id_rsa"
+   New-SSHSession -ComputerName $ServerHost -KeyFile $KeyFile
+   ```
 
 ### 网络安全
 
@@ -449,7 +476,38 @@ fi
 echo "Docker 镜像构建完成"
 ```
 
+## Posh-SSH 常用命令参考
+
+```powershell
+# 创建 SSH 会话
+New-SSHSession -ComputerName "192.168.1.100" -Credential $Credential -AcceptKey
+
+# 执行远程命令
+Invoke-SSHCommand -SessionId 0 -Command "ls -la /opt"
+
+# 上传单个文件
+Set-SCPFile -ComputerName "192.168.1.100" -Credential $Credential -LocalFile "app.jar" -RemotePath "/opt/deploy"
+
+# 上传整个目录
+Set-SCPFolder -ComputerName "192.168.1.100" -Credential $Credential -LocalFolder "dist" -RemoteFolder "/opt/deploy/dist"
+
+# 下载文件
+Get-SCPFile -ComputerName "192.168.1.100" -Credential $Credential -RemoteFile "/var/log/app.log" -LocalFile "app.log"
+
+# 查看会话
+Get-SSHSession
+
+# 关闭会话
+Remove-SSHSession -SessionId 0
+```
+
 ## 更新日志
+
+### v1.1.0 (2026-04-17)
+
+- 改用 Posh-SSH 替代 pscp/plink
+- 添加依赖自动检测和安装
+- 无需额外下载可执行文件
 
 ### v1.0.0 (2026-04-17)
 
