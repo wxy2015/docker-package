@@ -1,0 +1,11 @@
+# deploy-remote.conf 示例配置
+# 将此文件复制到项目根目录（与 pom.xml 或 package.json 同级）
+# 并重命名为 deploy-remote.conf
+
+# 远程服务器目录
+# Spring Boot 项目示例: /opt/deploy/jars
+# Vue 项目示例: /opt/deploy/dist
+remote_dir=/opt/deploy/jars
+
+# Docker 打包脚本路径
+docker_script=/opt/scripts/build-docker.sh
